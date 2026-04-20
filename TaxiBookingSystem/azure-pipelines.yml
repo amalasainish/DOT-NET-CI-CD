@@ -1,0 +1,131 @@
+trigger:
+- main
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  buildConfiguration: 'Release'
+  azureServiceConnection: '<your-service-connection>'
+  webAppName: '<your-app-name>'
+  sqlServerName: '<your-server-name>.database.windows.net'
+  sqlDatabaseName: 'TaxiBookingDb'
+  sqlUserName: '<sql-username>'
+  sqlPassword: '$(SqlPassword)'
+
+stages:
+- stage: Build
+  displayName: 'Build and Test'
+  jobs:
+  - job: BuildJob
+    displayName: 'Build Job'
+    steps:
+    - task: UseDotNet@2
+      displayName: 'Use .NET SDK 8.x'
+      inputs:
+        packageType: 'sdk'
+        version: '8.x'
+
+    - script: dotnet restore TaxiBookingSystem.sln
+      displayName: 'Restore Dependencies'
+      workingDirectory: '$(Build.SourcesDirectory)/TaxiBookingSystem'
+
+    - script: dotnet build TaxiBookingSystem.sln --configuration $(buildConfiguration) --no-restore
+      displayName: 'Build Solution'
+      workingDirectory: '$(Build.SourcesDirectory)/TaxiBookingSystem'
+
+    - script: dotnet test TaxiBookingSystem.sln --configuration $(buildConfiguration) --no-build --verbosity normal
+      displayName: 'Run Unit Tests'
+      workingDirectory: '$(Build.SourcesDirectory)/TaxiBookingSystem'
+
+    - script: dotnet publish TaxiBookingSystem.API/TaxiBookingSystem.API.csproj --configuration $(buildConfiguration) --output $(Build.ArtifactStagingDirectory)/api-publish
+      displayName: 'Publish API'
+      workingDirectory: '$(Build.SourcesDirectory)/TaxiBookingSystem'
+
+    - task: ArchiveFiles@2
+      displayName: 'Archive API publish output'
+      inputs:
+        rootFolderOrFile: '$(Build.ArtifactStagingDirectory)/api-publish'
+        includeRootFolder: false
+        archiveType: 'zip'
+        archiveFile: '$(Build.ArtifactStagingDirectory)/taxi-api.zip'
+        replaceExistingArchive: true
+
+    - task: CopyFiles@2
+      displayName: 'Copy DB scripts to artifacts'
+      inputs:
+        SourceFolder: '$(Build.SourcesDirectory)/TaxiBookingSystem/Database/Scripts'
+        Contents: '**/*.sql'
+        TargetFolder: '$(Build.ArtifactStagingDirectory)/Database/Scripts'
+
+    - task: PublishBuildArtifacts@1
+      displayName: 'Publish Build Artifacts'
+      inputs:
+        pathToPublish: '$(Build.ArtifactStagingDirectory)'
+        artifactName: 'drop'
+
+- stage: Deploy
+  displayName: 'Deploy API'
+  dependsOn: Build
+  condition: succeeded()
+  jobs:
+  - deployment: DeployWebApp
+    displayName: 'Deploy to Azure App Service'
+    environment: 'production'
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - download: current
+            artifact: drop
+
+          - task: AzureWebApp@1
+            displayName: 'Deploy API package'
+            inputs:
+              azureSubscription: '$(azureServiceConnection)'
+              appName: '$(webAppName)'
+              package: '$(Pipeline.Workspace)/drop/taxi-api.zip'
+
+- stage: Database
+  displayName: 'Run Database Scripts'
+  dependsOn: Deploy
+  condition: succeeded()
+  jobs:
+  - job: ApplySqlScripts
+    displayName: 'Apply DB Up Scripts'
+    steps:
+    - download: current
+      artifact: drop
+
+    - task: SqlAzureDacpacDeployment@1
+      displayName: 'Run 001_CreateTables.sql'
+      inputs:
+        azureSubscription: '$(azureServiceConnection)'
+        ServerName: '$(sqlServerName)'
+        DatabaseName: '$(sqlDatabaseName)'
+        SqlUsername: '$(sqlUserName)'
+        SqlPassword: '$(sqlPassword)'
+        deployType: 'SqlTask'
+        SqlFile: '$(Pipeline.Workspace)/drop/Database/Scripts/001_CreateTables.sql'
+
+    - task: SqlAzureDacpacDeployment@1
+      displayName: 'Run 002_SeedData.sql'
+      inputs:
+        azureSubscription: '$(azureServiceConnection)'
+        ServerName: '$(sqlServerName)'
+        DatabaseName: '$(sqlDatabaseName)'
+        SqlUsername: '$(sqlUserName)'
+        SqlPassword: '$(sqlPassword)'
+        deployType: 'SqlTask'
+        SqlFile: '$(Pipeline.Workspace)/drop/Database/Scripts/002_SeedData.sql'
+
+    - task: SqlAzureDacpacDeployment@1
+      displayName: 'Run 003_AddIndexes.sql'
+      inputs:
+        azureSubscription: '$(azureServiceConnection)'
+        ServerName: '$(sqlServerName)'
+        DatabaseName: '$(sqlDatabaseName)'
+        SqlUsername: '$(sqlUserName)'
+        SqlPassword: '$(sqlPassword)'
+        deployType: 'SqlTask'
+        SqlFile: '$(Pipeline.Workspace)/drop/Database/Scripts/003_AddIndexes.sql'

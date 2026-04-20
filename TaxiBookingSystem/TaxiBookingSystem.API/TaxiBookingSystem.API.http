@@ -1,0 +1,6 @@
+@TaxiBookingSystem.API_HostAddress = http://localhost:5168
+
+GET {{TaxiBookingSystem.API_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
